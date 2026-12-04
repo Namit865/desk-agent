@@ -143,7 +143,7 @@ def find_file(name, direct):
     name = " ".join(kept)
     path, message = resolve_file(name, extensions)
 
-    if path is None and (message or "").startswith("no such file"):
+    if path is None and (message or "").startswith("I couldn't find a file called"):
         return None, (f"I couldn't find a file called '{name}' in your folders. Say a word from its name "
                       "(like: send the bank statement pdf to me), or: send my latest download to me."), []
 
