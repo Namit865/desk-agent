@@ -17,6 +17,7 @@ pywin32; sys_platform == "win32" # lets Windows use Microsoft Word for PDF to Wo
 Pillow
 pillow-heif # iPhone HEIC photos
 openpyxl
+numbers-parser; python_version >= "3.11" # .numbers to Excel without the Numbers app
 markdown
 opencv-python-headless # pictures to Word: takes the old text out of the picture (pdf2docx needs it too)
 phonenumbers # reads phone numbers in any country's format

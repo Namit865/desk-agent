@@ -230,12 +230,124 @@ def prefer_extension(paths,extensions):
 
     return [path for path in paths if best[path.with_suffix("")] == path]
 
+# the last file found, so "that file" or "it" in the next request means it
+last_file = None
+THAT_FILE = {"it", "that", "this", "that file", "this file", "the file", "same file", "the same file", "that one",
+             "this one", "previous file", "last file", "the previous file", "the last file"}
+
+def typed_path(name):
+    # a path said or pasted: "/Users/namit/Downloads/windows\ data/x.numbers" (a Terminal copy,
+    # spaces escaped), "~/Desktop/a.pdf", or "downloads/windows data/backpass/Rni/november_rni",
+    # where a known place starts it; None when the name is not a path
+    text = name.strip().strip("'\"")
+    text = re.sub(r"\\([ ()'&\[\]])", r"\1", text)
+
+    if "/" not in text and not re.match(r"^[A-Za-z]:\\", text):
+        return None
+
+    path = Path.home() / text[2:] if text.startswith("~/") else Path(text)
+
+    if path.is_absolute():
+        return path
+
+    first, *rest = Path(text).parts
+    place = known_places().get(first.lower())
+
+    return place.joinpath(*rest) if place else Path.home() / text
+
+def follow(path):
+    # the path walked one folder at a time, ignoring upper or lower case ("Rni" finds "RNI");
+    # (where it got to, the parts it could not find)
+    if path.exists():
+        return path, []
+
+    parts = path.parts
+    at = Path(parts[0])
+
+    for n, part in enumerate(parts[1:], 1):
+        exact = at / part
+
+        if exact.exists():
+            at = exact
+            continue
+
+        try:
+            same = [child for child in at.iterdir() if child.name.lower() == part.lower()]
+        except OSError:
+            same = []
+
+        if not same:
+            return at, list(parts[n:])
+
+        at = same[0]
+
+    return at, []
+
+def resolve_path(path, extensions):
+    # (file, None) or (None, message) for a path; the file's type can be left off
+    at, missing = follow(path)
+
+    if not missing:
+        if at.is_dir():
+            return None, f"{at} is a folder, not a file: tell me which file in it."
+
+        if at.suffix.lower() in extensions:
+            return at, None
+
+        kinds = ", ".join(e.lstrip(".") for e in extensions[:8]) + (", ..." if len(extensions) > 8 else "")
+        return None, f"{at.name} is not a type I can use here ({kinds})."
+
+    if len(missing) > 1 or not at.is_dir():
+        return None, f"There is no folder '{missing[0]}' in {at}."
+
+    # only the file's own name is left: "november_rni" is november_rni.numbers
+    wanted = missing[0] if missing else ""
+    files = [child for child in at.iterdir() if child.is_file() and child.suffix.lower() in extensions
+             and (child.stem.lower() == wanted.lower() or child.name.lower() == wanted.lower())]
+
+    if len(files) == 1:
+        return files[0], None
+
+    if len(files) > 1:
+        return None, "Found that name in more than one type, which one?\n" + "\n".join(str(file) for file in files)
+
+    close = [child.name for child in at.iterdir() if child.is_file() and wanted.lower()[:4] in child.name.lower()][:5]
+
+    return None, f"There is no file called '{wanted}' in {at}." + (f" There is: {', '.join(close)}." if close else "")
+
 def resolve_file(name,extensions):
     # returns (path, None) when one file is clearly meant, else (None, message for the user)
+    global last_file
+
+    path, message = find_file_path(name, extensions)
+
+    if path is not None:
+        last_file = path
+
+    return path, message
+
+def find_file_path(name,extensions):
+    words = " ".join(name.lower().strip(".,!?").split())
+
+    if words in THAT_FILE:
+        if last_file is not None and last_file.exists() and last_file.suffix.lower() in extensions:
+            return last_file, None
+
+        return None, "Which file do you mean? Say its name, or where it is (like: downloads/folder/name)."
+
+    path = typed_path(name)
+
+    if path is not None:
+        return resolve_path(path, extensions)
+
     direct = Path(name.strip()).expanduser()
 
     if direct.is_file() and direct.suffix.lower() in extensions:
         return direct, None
+
+    # "abc.docx" means the Word file even when abc.pdf sits next to it
+    if direct.suffix.lower() in extensions:
+        extensions = [direct.suffix.lower()]
 
     stem = clean_file_name(name,extensions)
 
@@ -251,7 +363,7 @@ def resolve_file(name,extensions):
         paths = walk_file_search(stem,extensions)
 
     if not paths:
-        return None, f"no such file: {stem} ({', '.join(extensions)})"
+        return None, f"I couldn't find a file called '{stem}'. Tell me where it is, like: downloads/folder/{stem}"
 
     ranking = prefer_extension(candidate_ranker(stem,paths,use_stem=True),extensions)
 

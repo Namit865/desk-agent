@@ -1,5 +1,6 @@
 import csv
 import html
+import importlib.util
 import io
 import json
 import platform
@@ -672,8 +673,214 @@ def iwork(app):
 
     return run
 
+_apps = {}
+
+def has_app(app):
+    # an iWork app can live outside /Applications (another disk, ~/Applications, a renamed copy):
+    # macOS knows it by its bundle id wherever it is
+    if platform.system() != "Darwin":
+        return False
+
+    if app not in _apps:
+        found = Path(f"/Applications/{app}.app").exists() or Path.home().joinpath(f"Applications/{app}.app").exists()
+
+        if not found:
+            try:
+                where = subprocess.run(["mdfind", f"kMDItemCFBundleIdentifier == 'com.apple.iWork.{app}'"], capture_output=True, text=True, timeout=10)
+                found = bool(where.stdout.strip())
+            except (OSError, subprocess.TimeoutExpired):
+                found = False
+
+        _apps[app] = found
+
+    return _apps[app]
+
 for app, (opens, exports) in IWORK.items():
-    edges(opens, list(exports), iwork(app), lambda app=app: platform.system() == "Darwin" and Path(f"/Applications/{app}.app").exists(), f"{app} (Mac App Store)")
+    edges(opens, list(exports), iwork(app), lambda app=app: has_app(app), f"{app} (Mac App Store)")
+
+# ---------- Numbers files without the Numbers app (numbers-parser) ----------
+
+def excel_number_format(cell):
+    # Excel's code for what Numbers shows ("1,250.50", "12.5%", "₹1,250"); None for a plain number
+    shown, value = str(cell.formatted_value), cell.value
+
+    if shown in (str(value), repr(value), f"{value:g}", f"{value:.0f}" if float(value).is_integer() else None):
+        return None
+
+    plain = shown.lstrip("-")
+    decimals = len(re.sub(r"\D", "", plain.rsplit(".", 1)[1])) if "." in plain else 0
+    digits = "0" + ("." + "0" * decimals if decimals else "")
+
+    if plain.endswith("%"):
+        return digits + "%"
+
+    code = ("#,##" if "," in plain else "") + digits
+    symbol = re.match(r"^[^\d\s.,]+", plain)
+
+    return f'"{symbol.group(0)}"{code}' if symbol else code
+
+def excel_style(style, border):
+    # font, fill, alignment and border of a Numbers cell as openpyxl objects
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    colour = lambda rgb: "FF%02X%02X%02X" % (rgb.r, rgb.g, rgb.b) if rgb is not None else None
+    font = Font(name=style.font_name, size=style.font_size, bold=style.bold, italic=style.italic,
+                underline="single" if style.underline else None, strike=style.strikethrough, color=colour(style.font_color))
+    fill = PatternFill("solid", fgColor=colour(style.bg_color)) if style.bg_color is not None else None
+    across = {"LEFT": "left", "CENTER": "center", "RIGHT": "right", "JUSTIFIED": "justify"}.get(style.alignment.horizontal.name)
+    down = {"TOP": "top", "MIDDLE": "center", "BOTTOM": "bottom"}.get(style.alignment.vertical.name)
+    alignment = Alignment(horizontal=across, vertical=down, wrap_text=bool(style.text_wrap))
+
+    def side(line):
+        if line is None or str(getattr(line.style, "name", line.style)).lower() == "none" or not line.width:
+            return Side()
+
+        kind = "thin" if line.width <= 1 else "medium" if line.width <= 2 else "thick"
+        name = str(getattr(line.style, "name", line.style)).lower()
+        kind = "dashed" if "dash" in name else "dotted" if "dot" in name else kind
+
+        return Side(style=kind, color=colour(line.color))
+
+    edges_ = Border(left=side(border.left), right=side(border.right), top=side(border.top), bottom=side(border.bottom)) if border else Border()
+
+    return font, fill, alignment, edges_
+
+def numbers_cell_value(cell):
+    # (value for Excel, what Numbers holds, to check against); text, numbers, dates and true/false
+    # go in as themselves, a duration or an error as the text Numbers shows
+    kind = type(cell).__name__
+
+    if kind in ("NumberCell", "DateCell", "BoolCell", "TextCell", "RichTextCell"):
+        return cell.value
+
+    return str(cell.formatted_value)
+
+def used_size(table):
+    # rows and columns that hold anything: Numbers tables often carry empty rows at the end
+    rows, cols = 0, 0
+
+    for r, row in enumerate(table.rows()):
+        for c, cell in enumerate(row):
+            if type(cell).__name__ not in ("EmptyCell", "MergedCell") or (type(cell).__name__ == "EmptyCell" and cell.style.bg_color is not None):
+                rows, cols = max(rows, r + 1), max(cols, c + 1)
+
+    for merged in table.merge_ranges:
+        from openpyxl.utils import range_boundaries
+        min_col, min_row, max_col, max_row = range_boundaries(merged)
+        rows, cols = max(rows, max_row), max(cols, max_col)
+
+    return rows, cols
+
+def numbers_to_xlsx(src, dst):
+    # every Numbers sheet becomes an Excel sheet of the same name; a sheet with several tables
+    # has them one under another, each with its name; then every cell is read back and compared
+    from numbers_parser import Document
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter, range_boundaries
+
+    doc = Document(src)
+    book = Workbook()
+    book.remove(book.active)
+    checks, formulas, others = [], 0, 0
+    names = set()
+
+    for sheet in doc.sheets:
+        title = re.sub(r"[\[\]:*?/\\]", "-", sheet.name)[:31] or "Sheet"
+
+        while title.lower() in names:
+            title = title[:28] + f" {len(names) + 1}"
+
+        names.add(title.lower())
+        out = book.create_sheet(title)
+        top = 0
+        several = len(sheet.tables) > 1
+
+        for table in sheet.tables:
+            rows, cols = used_size(table)
+
+            if several:
+                # the table's name above it, as Numbers shows it
+                out.cell(top + 1, 1, table.name).font = Font(bold=True)
+                top += 1
+
+            for r in range(rows):
+                height = table.row_height(r)
+
+                if height:
+                    out.row_dimensions[top + r + 1].height = height
+
+            for c in range(cols):
+                width = table.col_width(c)
+                letter = get_column_letter(c + 1)
+
+                if width and (out.column_dimensions[letter].width or 0) < width / 5.25:
+                    # Excel counts a column's width in characters of about 5.25 points
+                    out.column_dimensions[letter].width = round(width / 5.25, 2)
+
+            for r, row in enumerate(table.rows()[:rows]):
+                for c, cell in enumerate(row[:cols]):
+                    kind = type(cell).__name__
+
+                    if kind == "MergedCell":
+                        continue
+
+                    target = out.cell(top + r + 1, c + 1)
+
+                    if kind != "EmptyCell":
+                        target.value = numbers_cell_value(cell)
+                        checks.append((target.coordinate, title, target.value))
+                        formulas += bool(getattr(cell, "is_formula", False))
+                        others += kind not in ("NumberCell", "DateCell", "BoolCell", "TextCell", "RichTextCell")
+
+                        if kind == "NumberCell":
+                            code = excel_number_format(cell)
+
+                            if code:
+                                target.number_format = code
+                        elif kind == "DateCell":
+                            target.number_format = "dd-mm-yyyy" if cell.value.time().isoformat() == "00:00:00" else "dd-mm-yyyy hh:mm"
+                        elif kind in ("TextCell", "RichTextCell"):
+                            # text stays text: "098765 43210" keeps its leading zero
+                            target.number_format = "@"
+
+                    font, fill, alignment, border = excel_style(cell.style, cell.border)
+                    target.font, target.alignment, target.border = font, alignment, border
+
+                    if fill is not None:
+                        target.fill = fill
+
+            for merged in table.merge_ranges:
+                min_col, min_row, max_col, max_row = range_boundaries(merged)
+                out.merge_cells(start_row=top + min_row, start_column=min_col, end_row=top + max_row, end_column=max_col)
+
+            if not several and (table.num_header_rows or table.num_header_cols):
+                # Numbers' header rows and columns stay in view when scrolling: so do Excel's frozen panes
+                out.freeze_panes = out.cell(table.num_header_rows + 1, table.num_header_cols + 1)
+
+            top += rows + 1
+
+    book.save(dst)
+
+    # every cell read back from the Excel file and compared with Numbers
+    saved = load_workbook(dst)
+    wrong = [f"{title}!{where}" for where, title, value in checks if saved[title][where].value != value]
+
+    if wrong:
+        raise RuntimeError(f"{len(wrong)} cells came out different: {', '.join(wrong[:5])}")
+
+    notes = [f"all {len(checks)} filled cells checked against the Numbers file: identical"]
+
+    if formulas:
+        notes.append(f"{formulas} formula{'s' if formulas != 1 else ''} saved as {'their results' if formulas != 1 else 'its result'} (same numbers, but Excel will not recalculate them)")
+
+    if others:
+        notes.append(f"{others} duration or error cell{'s' if others != 1 else ''} saved as the text Numbers shows")
+
+    return [dst], notes
+
+# after the Numbers app, which keeps live formulas, when it is there
+edges(["numbers"], ["xlsx"], numbers_to_xlsx, lambda: importlib.util.find_spec("numbers_parser") is not None, "the numbers-parser package (pip install numbers-parser)")
 
 def textutil(src, dst):
     # built into every Mac; converts between the word-processing formats
