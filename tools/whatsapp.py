@@ -15,7 +15,8 @@ import webbrowser
 from tools.contacts import (HONORIFICS, LEARN_AFTER, WHATSAPP_DB, Person, covers, find_people, home_region, is_self,
                             my_numbers, normalize_number, pretty, remember, save_contact, usual, words)
 from tools.whatsapp_link import forget_link
-from tools.files import clean_file_name, name_key, resolve_file
+from tools.files import (AUDIO, FOLDERS, IMAGES, KIND_WORDS, NEWEST, SCREENSHOTS, VIDEOS, clean_file_name, name_key,
+                         newest_file, resolve_file)
 
 base_dir = Path(__file__).parent.parent
 
@@ -28,32 +29,13 @@ base_dir = Path(__file__).parent.parent
 HELPER = base_dir / "tools" / "whatsapp_link.py"
 MAX_SIZE = 2 * 1024 ** 3    # WhatsApp takes files up to 2 GB
 
-IMAGES = [".jpg", ".jpeg", ".png", ".heic", ".gif", ".webp", ".tiff", ".bmp"]
-AUDIO = [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus", ".flac"]
-VIDEOS = [".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]
 # types found without being named; words like "pages" or "key" are left out because they are also
 # ordinary words in file names, and every type listed here is dropped from the name as filler
 SEND_TYPES = [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".ppt", ".txt", ".rtf", ".odt", ".epub"] + IMAGES + AUDIO + VIDEOS + [".zip", ".rar", ".7z"]
-# a type the user says ("the pdf abc", "word file abc") limits the search to that type
-KIND_WORDS = {
-    "pdf": [".pdf"], "word": [".docx", ".doc"], "docx": [".docx"], "doc": [".doc"],
-    "excel": [".xlsx", ".xls", ".csv"], "xlsx": [".xlsx"], "csv": [".csv"],
-    "powerpoint": [".pptx", ".ppt"], "pptx": [".pptx"], "ppt": [".ppt"],
-    "pages": [".pages"], "keynote": [".key"],
-    "image": IMAGES, "photo": IMAGES, "picture": IMAGES, "pic": IMAGES,
-    "jpg": [".jpg", ".jpeg"], "jpeg": [".jpg", ".jpeg"], "png": [".png"], "heic": [".heic"],
-    "video": VIDEOS, "mp4": [".mp4"], "mov": [".mov"],
-    "audio": AUDIO, "song": AUDIO, "mp3": [".mp3"],
-    "zip": [".zip"], "txt": [".txt"],
-}
 ANY_TYPE = SEND_TYPES + [".pages", ".numbers", ".key", ".md", ".html", ".json", ".xml"]
 # words around a file name that are not part of it: "the file named abc", "abc wali pdf", "abc on whatsapp"
 FILE_EXTRAS = {"named", "called", "name", "wali", "wala", "vali", "vala", "waali", "waala", "this", "that",
                "on", "via", "whatsapp", "send", "to", "ko", "pe"}
-# "my latest download", "the last pdf", "newest screenshot": no name, just the newest file
-NEWEST = {"latest", "last", "newest", "recent", "recently", "just", "new"}
-FOLDERS = {"download": "Downloads", "downloads": "Downloads", "downloaded": "Downloads", "desktop": "Desktop", "documents": "Documents"}
-SCREENSHOTS = {"screenshot", "screenshots", "ss"}
 
 # a question ("which Harsh?") keeps the request it came from this long, so a short answer finishes it
 ANSWER_WITHIN = 300     # seconds
@@ -137,7 +119,8 @@ def find_file(name, direct):
 
     # nothing said but "latest", a folder or "screenshot": the newest such file
     if not named and set(bare) & (NEWEST | SCREENSHOTS):
-        return newest_file(bare, extensions)
+        path, message = newest_file(bare, extensions or SEND_TYPES)
+        return path, message, []
 
     extensions = extensions or SEND_TYPES
     name = " ".join(kept)
@@ -169,33 +152,6 @@ def find_file(name, direct):
         return None, f"There are {len(options)} files named {path.stem}:\n{numbered(options)}\nWhich one? Say 1, 2... or its type.", options
 
     return path, None, []
-
-def screenshot_folder():
-    # macOS saves screenshots on the Desktop unless the user chose another folder
-    if platform.system() == "Darwin":
-        chosen = subprocess.run(["defaults", "read", "com.apple.screencapture", "location"], capture_output=True, text=True).stdout.strip()
-
-        if chosen and Path(chosen).expanduser().is_dir():
-            return Path(chosen).expanduser()
-
-    return Path.home() / ("Pictures/Screenshots" if platform.system() == "Windows" else "Desktop")
-
-def newest_file(said, extensions):
-    screenshot = bool(set(said) & SCREENSHOTS)
-    named_folder = [FOLDERS[word] for word in said if word in FOLDERS]
-    folder = Path.home() / named_folder[0] if named_folder else (screenshot_folder() if screenshot else Path.home() / "Downloads")
-    types = extensions or (IMAGES if screenshot else SEND_TYPES)
-
-    try:
-        files = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in types and not f.name.startswith(".")
-                 and (not screenshot or f.name.lower().startswith(("screenshot", "screen shot")))]
-    except OSError:
-        files = []
-
-    if not files:
-        return None, f"There is no {'screenshot' if screenshot else 'file of that kind'} in {folder}.", []
-
-    return max(files, key=lambda f: f.stat().st_mtime), None, []
 
 def chat_link(number, message, web=False):
     digits = number.lstrip("+")

@@ -17,8 +17,9 @@ from docx.oxml.ns import qn
 
 from agent.llm import ask
 from tools.exact_layout import looks_designed, write_exact_docx
-from tools.files import resolve_file
+from tools.files import free_path, resolve_file
 from tools.fonts import fit_fonts, pdf_font_kinds
+from tools.outputs import record
 from tools.pdf_clean import name_unknown_letters, remove_shadows
 
 OCR_LANGUAGE = "eng"   # for naming joined Latin letters ("Th", "fi"); scans use the alphabet they are written in (tools/ocr.py)
@@ -92,17 +93,6 @@ def is_scanned(page):
     covered = sum((pymupdf.Rect(image["bbox"]) & page.rect).get_area() for image in page.get_image_info())
 
     return page_area > 0 and covered / page_area >= SCAN_MIN_COVER
-
-def free_path(path):
-    # never overwrite: resume.docx -> resume (1).docx -> resume (2).docx
-    candidate = path
-    n = 1
-
-    while candidate.exists():
-        candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
-        n += 1
-
-    return candidate
 
 def plural(count, word):
     return f"{count} {word}" + ("" if count == 1 else "s")
@@ -277,6 +267,8 @@ def pdf_to_word(name, layout="auto"):
     except LockedPdf as e:
         return str(e)
 
+    record(docx_path)
+
     return f"Converted {pdf_path.name} to {docx_path} ({details})" + (". Note: " + "; ".join(notes) if notes else "")
 
 def write_word(pdf_path, docx_path, layout="auto"):
@@ -439,6 +431,7 @@ def summarize_document(name):
     summary_path = Path("data/summaries") / f"{path.stem}.txt"
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(f"{path}\n\n{summary}\n", encoding="utf-8")
+    record(summary_path.resolve())
 
     return summary
 
