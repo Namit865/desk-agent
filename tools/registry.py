@@ -7,6 +7,8 @@ from tools.convert import convert_file
 from tools.edit_file import edit_file
 from tools.contacts import save_contact
 from tools.whatsapp import send_whatsapp, link_whatsapp
+from tools.ask_files import ask_files, find_files, index_files
+from tools.tidy import tidy_downloads, undo_tidy
 
 # parameters: keys the loop reads from the model's JSON, passed in this order
 # optional: keys passed by name only when the model sent them
@@ -91,6 +93,37 @@ tools = {
         "parameters" : [],
         "function" : link_whatsapp,
         "final" : True
+    },
+    # final: the answer quotes the files it comes from, which no model should reword
+    "ask_files" : {
+        "description" : "Answer a question from what is inside the user's own files",
+        "parameters" : ["text"],
+        "function" : ask_files,
+        "final" : True
+    },
+    "find_files" : {
+        "description" : "Find a file by what it is or what is in it",
+        "parameters" : ["text"],
+        "function" : find_files,
+        "final" : True
+    },
+    "index_files" : {
+        "description" : "Show or change which folders are read for ask_files and find_files",
+        "parameters" : ["text"],
+        "function" : index_files,
+        "final" : True
+    },
+    "tidy_downloads" : {
+        "description" : "Name new downloads from their contents and file them into folders",
+        "parameters" : ["text"],
+        "function" : tidy_downloads,
+        "final" : True
+    },
+    "undo_tidy" : {
+        "description" : "Put files that tidying moved back where they were",
+        "parameters" : ["text"],
+        "function" : undo_tidy,
+        "final" : True
     }
 }
 
@@ -99,3 +132,21 @@ def get_tool(name):
         return tools[name]
     else:
         return None
+
+def call_tool(step):
+    # one tool call as the model wrote it: (reply, None), or (None, why it could not run)
+    tool = get_tool(step.get('name'))
+
+    if tool is None:
+        return None, f"There is no tool called {step.get('name')}."
+
+    missing = [param for param in tool['parameters'] if step.get(param) is None]
+
+    if missing:
+        return None, f"The model left out {', '.join(missing)} for {step['name']}. Please try again."
+
+    try:
+        options = {param: step[param] for param in tool.get('optional', []) if step.get(param)}
+        return tool['function'](*[step[param] for param in tool['parameters']], **options), None
+    except Exception as e:
+        return None, f"Error calling tool: {e}"

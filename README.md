@@ -8,8 +8,8 @@ Not a chatbot that only answers. Not training an LLM from scratch. The engine is
 
 v1 core is working:
 
-- Tools: `save_note`, `read_notes`, `set_reminder`, `list_reminders`, `open_file`, `deep_research`, `pdf_to_word`, `summarize_document`, `convert_file`, `send_whatsapp`, `save_contact`, `link_whatsapp`
-- Agent loop: LLM plans JSON → registry runs tools → repeats until `done` (research returns after one call)
+- Tools: `save_note`, `read_notes`, `set_reminder`, `list_reminders`, `open_file`, `deep_research`, `pdf_to_word`, `summarize_document`, `convert_file`, `edit_file`, `send_whatsapp`, `save_contact`, `link_whatsapp`, `ask_files`, `find_files`, `index_files`, `tidy_downloads`, `undo_tidy`
+- Agent loop: LLM plans JSON → registry runs tools → repeats until `done` (research returns after one call); a sentence with several steps that hand a file along becomes one `chain`
 - Brain: **Groq first** → **Ollama** (`qwen2.5:14b`) if Groq fails; Gemini helpers remain in code but are not in the default `ask()` chain
 - CLI: `python main.py` — type a request, or `exit` to quit
 - Chat: if no tool is needed, router returns `done` with a normal helpful answer (not tools-only)
@@ -33,7 +33,15 @@ v1 core is working:
   - **Direct** (say *"send it directly"*): desk-agent is a linked device on your WhatsApp, like WhatsApp Web, and sends by itself. The reply comes only from WhatsApp's server confirming it (`WhatsApp's server confirmed it at 14:03:09`); a timeout says the file *may or may not* have arrived instead of guessing. Stricter on purpose: the file name must match exactly and `abc.pdf` next to `abc.docx` makes it ask which one. Runs in its own process (`tools/whatsapp_link.py`), so a crash in the WhatsApp library cannot take the agent down
 - WhatsApp to yourself and in everyday words: *me, myself, my number, mujhe, khud ko* all mean you. Your number comes from a contact saved as `me`, your linked WhatsApp, or the Mac's My Card in Contacts; if none has it, it asks once ("What is your own WhatsApp number?"), saves the answer and finishes the send. No file name needed for the newest file: *send my latest download to me*, *latest pdf*, *newest screenshot* (or *ss*), *newest photo on desktop*. Words around names are ignored: *abc wali pdf harsh ko*, *the file named abc*, *rahul on whatsapp*. A file that is not found gets a plain answer with what to say instead
 - WhatsApp remembers who you mean. A name that fits two people gets a numbered question, and the answer alone finishes the send: `1`, `the first one`, `dusra`, `harsh patel`, a number, or `cancel` (for 5 minutes; anything else is a new request). Each send is remembered as *words said → number* in `data/contact_history.json`; once you pick the same person twice for the same words (`harsh bhai` and `harsh` count as the same words), it stops asking and says `I picked Harsh Patel because you chose them for 'harsh bhai' before`, with the numbers to switch. A different pick makes it ask again until the new habit is picked twice. Words like *bhai, ben, didi, ji, sir, uncle* are ignored when nobody is saved with them, but words for relatives (*bhabhi, mama*) are not, because they name someone else. When one person has a landline and a mobile, the landline is dropped: WhatsApp needs a mobile number
-- Next: daily use, then a router test set, conversation memory, or a non-CLI front door
+- One sentence, many steps: *take my latest screenshot, change 2026 to 2027, make it a PDF and send it to Harsh bhai*. The router writes the steps in order, and `@1` in a step means the file step 1 made or found, so each step works on the file the step before really saved (newest screenshot → `edit_file` saves `Screenshot … (edited).pdf` → `send_whatsapp` attaches exactly that file), never on a guess from a name. The plan is shown first; a plan that sends anything waits for *yes* (or *no*) before its first step runs. If a step fails or gives no file, the steps after it do not run and the reply says which and why. Every tool that makes or finds a file remembers it, so *send it to mom* right after a conversion or an answer from your files sends that file. *latest screenshot*, *latest download* and *newest pdf* now work in every tool, not only WhatsApp
+- Ask your computer anything: *what was the amount in my rent agreement?* reads like a person who has read your files: `Rs. 18,000/- … [1] scan_0042.pdf, page 1: "The monthly licence fee (rent) shall be Rs. 18,000/- …"`. The answer quotes the exact line, and the quote is checked against the file's own text, so the model cannot put words in a file's mouth; no line, no answer. *find the photo of the electricity bill from March* returns that photo (not January's PDF, not February's photo), and *send it to mom* sends it. How it works:
+  - **Reading:** a background service reads every PDF, Word file, spreadsheet, text file and picture in Downloads, Documents and Desktop (folders you can change). Pictures and scanned pages go through OCR in their own alphabet; Latin digits inside Gujarati or Hindi lines are read a second time with English first, because Tesseract reads `₹12,450` as `42,450` (13% sure) with the Hindi pack first and right (91%) with English first. New files are read first; a moved or renamed file keeps what was read; a deleted one is forgotten; iCloud files not on the Mac are skipped, so nothing is downloaded
+  - **Meaning:** each passage of a few lines gets an embedding from **bge-m3**, a multilingual model that runs on this computer (on the Mac's GPU through Metal): 1024 numbers, close together for passages that mean the same thing in any language. Picked by testing: on 14 questions in English, Gujarati and Hindi about mixed-language files, bge-m3 put the right file first 14 times, multilingual-e5-base and Qwen3-Embedding-0.6B 13, multilingual-e5-small 11
+  - **Words:** SQLite full-text search (FTS5, BM25 ranking) with Gujarati and Hindi vowel signs kept inside words, for exact things: a PNR, a service number, a name
+  - **Together:** a passage's score is its meaning score plus a bonus of at most 0.1 for shared words. Rank fusion (the usual way) hid the Hindi insurance notice behind English bills that share the words "due date", because full-text search cannot see Hindi words at all; scoring keeps the strong cross-language match on top
+  - **Answer:** the best 8 passages (at most 3 from one file) go to the language model with their file names and dates. The search itself never leaves the computer; only those passages do
+- Tidy Downloads: *keep my Downloads organised*. Each new download is read and named from what is in it, then filed into a folder inside Downloads: `scan_0042.pdf → Bills/2026-10 Electricity bill - Torrent Power.pdf`. Folders: Bills, Receipts, Tickets, Bank, Tax, Insurance, Medical, School, Work, ID cards, Home, Personal, Screenshots, Photos, Documents; installers, archives, music and videos by type, without reading. The name is checked against the text: a month whose year the file does not mention, or a company it does not name, is left out of the name rather than guessed. It waits until a download has sat unchanged for a minute (browsers write in parts), never deletes or overwrites, and leaves files desk-agent made itself where they are. Every move is written down: *undo the last tidy*, *put scan_0042 back*, *undo all tidying today*; a file you put back is never moved again. *tidy my downloads now* files what is already there; *what did tidy do?* lists the latest moves
+- Next: daily use, then a router test set, fuller conversation memory (today only *it* = the last file), or a non-CLI front door
 
 
 
@@ -48,6 +56,9 @@ v1 core is working:
 - Read back notes and upcoming reminders
 - Convert files between 40 formats: pictures (png, jpg, webp, heic, gif, bmp, tiff, ico), pdf, documents (docx, doc, odt, rtf, md, txt, html, pages, epub), data (csv, xlsx, json, xls, ods, numbers), slides (pptx, ppt, odp, key), audio (mp3, wav, m4a, aac, flac, ogg, opus) and video (mp4, mov, mkv, webm, avi)
 - Send a file or a message to someone on WhatsApp, from your own number (ready to send, or directly)
+- Run several steps from one sentence, each on the file the step before made (shown first; anything that sends waits for a yes)
+- Answer questions from what is inside your own files, quoting the exact line; find a file by what is in it
+- Name new downloads from their contents and file them into folders; undo any move with a sentence
 - Normal questions / chat → answered in the terminal without forcing a tool
 
 Example: *"save a note that I need to call mom and remind me at 6pm"* → note tool + reminder tool → short confirmation.
@@ -70,6 +81,14 @@ Example: *"send the pdf named abc to rahul on whatsapp"* → `send_whatsapp` →
 
 Example: *"send abc pdf to rahul directly"* → `send_whatsapp` with `direct` → `Sent abc.pdf to Rahul Sharma (+91 98765 43210) on WhatsApp. WhatsApp's server confirmed it at 14:03:09.`
 
+Example: *"take my latest screenshot, change 2026 to 2027, make it a pdf and send it to harsh bhai"* → `chain` → `Plan: 1. Change latest screenshot: change 2026 to 2027, saved as pdf 2. Send the file from step 1 to harsh bhai on WhatsApp (the chat opens with it ready, you press Enter). Say yes to start, or no.` → *yes* → both steps, each with its own result.
+
+Example: *"insurance premium kitna hai aur kab tak bharna hai?"* → `ask_files` → `प्रीमियम ₹12,450 है और इसे 15 नवंबर 2026 तक भरना है। [1]` with `[1] doc_scan.pdf, page 1: "प्रीमियम ₹12,450 दिनांक 15 नवंबर 2026 तक देय है"` (a scanned Hindi letter).
+
+Example: *"find the photo of the electricity bill from march and send it to mom"* → `chain` of `find_files` and `send_whatsapp`.
+
+Example: *"keep my downloads organised"* → `tidy_downloads` → on; *"undo the last tidy"* → `undo_tidy` → `Put 2026-10 Electricity bill - Torrent Power.pdf back in ~/Downloads as scan_0042.pdf.`
+
 Example: *"what is quantization?"* → chat-style `done` answer (no tool).
 
 ## How to run
@@ -87,6 +106,13 @@ Windows-only packages (`win11toast`, `pywin32`) are marked in `requirements.txt`
 **Scanned PDFs and pictures (OCR)** need the Tesseract program as well as the `ocrmypdf` package: `brew install tesseract` on macOS, the [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) on Windows, `apt install tesseract-ocr` on Linux. Without it, typed PDFs still convert; scanned pages stay as images and the reply says why.
 
 **Gujarati, Hindi and other alphabets:** Tesseract reads only the alphabets whose language packs are installed. On a Mac run `brew install tesseract-lang` once (every language); on Windows run the Tesseract installer again and tick the languages under *Additional language data*. The agent then finds the alphabet by itself; to force one, set `OCR_LANGUAGE=guj+eng` in `.env`. Until the packs are there, every picture or scan reply says so instead of writing Latin look-alikes into Word.
+
+**Your files (ask_files, find_files, tidying Downloads)**
+
+- The first question about your files starts the **files service** (`tools/files_service.py`, at login too, like the reminders service) and downloads the search model `BAAI/bge-m3` once (about 2 GB, into the Hugging Face cache). Reading a few hundred files takes minutes; pictures and scans are the slow part (OCR). Say *file index status* to see how far it is, *also read my Pictures folder* or *stop reading Desktop* to change the folders, *stop reading my files* to stop. Set `EMBED_MODEL` in `.env` to use another model (for a smaller one: `intfloat/multilingual-e5-base`); every file is then read again
+- On a Mac, the service may need permission to read Downloads, Documents and Desktop when it starts at login: allow Python in System Settings → Privacy & Security → Files and Folders (or Full Disk Access). *file index status* says when a folder was refused
+- What leaves the computer: only the few passages that match a question (to answer it), and the start of a new download's text (to name it), sent to the language model (Groq, or Ollama locally). The index, the search and the model run here; `data/file_index.db` and `data/tidy.db` are git-ignored
+- `data/files_service.log` says what the service read, filed and could not read
 
 **WhatsApp**
 
@@ -116,11 +142,19 @@ desk-agent/
   agent/
     llm.py         # ask(): Groq → Ollama (Gemini code present, not default)
     loop.py        # decide → tools → history → done
+    chain.py       # one sentence, many steps: plan, wait for yes before sending, hand each file to the next step
   tools/
     registry.py    # tool menu + lookup
     notes.py
     reminder.py    # reminders database, start-at-login entry (Mac / Windows / Linux)
     reminder_service.py # background service: shows reminders when due, catches up after a restart
+    background.py  # background services: one copy at a time (file lock), start at login, OS notifications
+    files_service.py # background service: tidies Downloads, keeps the file index up to date
+    file_text.py   # the text of a PDF, Word file, spreadsheet, text file or picture (OCR in its own alphabet)
+    file_index.py  # passages + bge-m3 embeddings + FTS5 in SQLite; search by meaning and words together
+    ask_files.py   # ask_files (answers with checked quotes), find_files, index_files
+    tidy.py        # tidy_downloads: name from contents, file by kind, every move written down; undo_tidy
+    outputs.py     # files the tools made or found: what "@1" in a chain and "it" mean
     files.py       # open_file + resolve_file: name → known places / path / Spotlight search
     documents.py   # pdf_to_word (OCR, layout choice, Word on Windows, text match) and summarize_document
     pdf_clean.py   # PDF copy without shadows / see-through duplicate text, unnamed glyphs named via OCR
@@ -142,6 +176,7 @@ desk-agent/
     voices/        # Piper .onnx voice files (local; usually gitignored)
   data/
     notes.txt, reminders.db, reminders.log   # personal, kept out of git
+    file_index.db, tidy.db, files_service.log, made_files.txt   # file index, tidy moves (for undo), files desk-agent made; kept out of git
     contacts.json, contact_history.json, whatsapp.db   # saved numbers, who each name meant, the WhatsApp link; kept out of git
     research/      # one report per research: answer, sources, what is still unknown, all notes (runtime)
     summaries/     # last summary per file (runtime)
@@ -168,6 +203,12 @@ desk-agent/
 | send whatsapp | done   | find file + person → WhatsApp app with the file attached, or send directly as a linked device |
 | save contact  | done   | name → phone number (any country's format) in `data/contacts.json`      |
 | link whatsapp | done   | code to scan → desk-agent becomes a linked device → contact names synced |
+| chain         | done   | several tools in order, each on the file the step before made; plan shown, yes before sending |
+| ask files     | done   | search your files by meaning + words → model answers → quote checked against the file |
+| find files    | done   | search → model picks the file that fits the description → remembered for "send it" |
+| index files   | done   | status, update, on / off, add or remove a folder                        |
+| tidy downloads| done   | read new download → name from contents → file into a folder → notify   |
+| undo tidy     | done   | put back the last, a named, today's or every filed file                 |
 
 
 
@@ -180,6 +221,7 @@ desk-agent/
 - Conversion: Pillow + `pillow-heif` (pictures), `openpyxl` (Excel), `markdown`, ffmpeg (audio / video), office apps when present
 - Documents: `pdf2docx` + PyMuPDF (PDF → Word), `pikepdf` (shadow cleanup), `ocrmypdf` + Tesseract (OCR), `python-docx` (Word files), Microsoft Word via `pywin32` on Windows
 - WhatsApp: the official app (ready to send); `neonize` linked device (direct); `phonenumbers` for numbers
+- File search: `transformers` + PyTorch running `BAAI/bge-m3` embeddings on this computer (Metal on a Mac), SQLite FTS5 for words, NumPy for the similarity
 - Tools: normal Python functions via a registry
 - OS: macOS + Windows + Linux (notify / open path branched by platform)
 

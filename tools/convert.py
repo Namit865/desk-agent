@@ -5,7 +5,8 @@ from pathlib import Path
 
 from tools.converters import EDGES
 from tools.documents import free_path
-from tools.files import resolve_file
+from tools.files import given_path, newest_asked, resolve_file
+from tools.outputs import record
 
 # Any format to any other: a breadth-first search over the converters finds the shortest
 # chain (heic -> png -> pdf -> docx). If a step fails, that converter is set aside and the
@@ -101,22 +102,32 @@ def convert_file(name, to):
     extensions = [f".{fmt}" for fmt in sorted(sources - {target})]
     extensions += [f".{alias}" for alias, fmt in EXTENSION_ALIASES.items() if fmt in sources and fmt != target]
     typed = format_of(Path(name.strip()).suffix) if Path(name.strip()).suffix else None
-    said = name.split()
-    kept = [word for word in said if word.lower().strip(".,!?") not in set(KIND_WORDS) | PLACE_WORDS]
+    # a full path from an earlier step, or "my latest screenshot": before type and place words go
+    found = given_path(name, extensions) or newest_asked(name, extensions)
 
-    if kept and len(kept) < len(said):
-        if any(KIND_WORDS.get(word.lower().strip(".,!?")) == "picture" for word in said):
-            from tools.converters import IMAGES
-            pictures = [ext for ext in extensions if format_of(ext) in IMAGES]
-            extensions = pictures or extensions
+    if found is not None and found[0] is None and typed == target:
+        return f"{Path(name.strip()).name} is already a .{target} file."
 
-        name = " ".join(kept)
+    if found is not None:
+        path, message = found
+        typed = format_of(path.suffix) if path else typed
+    else:
+        said = name.split()
+        kept = [word for word in said if word.lower().strip(".,!?") not in set(KIND_WORDS) | PLACE_WORDS]
 
-    # a name said with its type ("logo.png") means that type only
-    if typed in sources:
-        extensions = [ext for ext in extensions if format_of(ext) == typed]
+        if kept and len(kept) < len(said):
+            if any(KIND_WORDS.get(word.lower().strip(".,!?")) == "picture" for word in said):
+                from tools.converters import IMAGES
+                pictures = [ext for ext in extensions if format_of(ext) in IMAGES]
+                extensions = pictures or extensions
 
-    path, message = resolve_file(name, extensions)
+            name = " ".join(kept)
+
+        # a name said with its type ("logo.png") means that type only
+        if typed in sources:
+            extensions = [ext for ext in extensions if format_of(ext) == typed]
+
+        path, message = resolve_file(name, extensions)
 
     if path is None:
         return message
@@ -167,6 +178,7 @@ def convert_file(name, to):
             shutil.move(str(file), str(final))
             results.append(final)
 
+    record(results)
     steps = " -> ".join([source] + [edge.target for edge in chain])
 
     if len(results) == 1:

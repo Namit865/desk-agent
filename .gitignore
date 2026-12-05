@@ -22,6 +22,11 @@ data/contacts.*
 data/contact_history.*
 # the WhatsApp link: whoever has this file can send messages as you
 data/whatsapp*
+# your files' text and where tidying moved them
+data/file_index.*
+data/tidy.*
+data/files_service.*
+data/made_files.*
 data/history
 data/research
 data/summaries

@@ -11,6 +11,7 @@ import re
 import requests
 
 from agent.llm import ask
+from tools.outputs import record
 
 base_dir = Path(__file__).parent.parent
 
@@ -417,6 +418,7 @@ def run_research(question):
 
     answer, cited = cite_check(write_answer(question, subs, notes, missing), read)
     path, sources = save_report(question, answer, cited, notes, read, missing)
+    record(path)
     warning = "" if cited else "\n\n(The answer cites no source, so treat it with care.)"
 
     return f"{answer.strip()}{warning}\n\nSources:\n{sources or '(none cited)'}\n\nRead {len(read)} pages in {len(searched)} searches. Full report with all notes: {path}"

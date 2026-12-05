@@ -1,10 +1,16 @@
 from agent.loop import run
+from tools import file_index, tidy
+from tools.background import FILES, keep_running
 from tools.reminder import keep_service_running, pending
 from tools.voice import listen_once, speak
 
 # reminders waiting to be shown need the service; after an update it may not be running yet
 if pending():
     keep_service_running()
+
+# the same for tidying Downloads and reading files, which the files service does
+if tidy.has_work() or file_index.is_on():
+    keep_running(FILES)
 
 mode = "text"
 
