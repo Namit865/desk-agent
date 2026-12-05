@@ -7,8 +7,9 @@ from PIL import Image
 
 from tools.convert import KIND_WORDS, PLACE_WORDS
 from tools.documents import free_path, is_scanned
-from tools.files import resolve_file
+from tools.files import given_path, newest_asked, resolve_file
 from tools.fonts import installed_font, main_script
+from tools.outputs import record
 
 # "In the volleyball image change the date to 20 October and give me a pdf": the file is read,
 # the request becomes exact edits ("15 ઓક્ટોબર" -> "20 ઓક્ટોબર" in line 3), only those words are
@@ -32,6 +33,12 @@ def find_file(name):
         types = PICTURES
     elif any(word.lower().strip(".,!?") == "pdf" for word in words):
         types = [".pdf"]
+
+    # a full path from an earlier step, or "my latest screenshot": before place and type words go
+    found = given_path(name, PICTURES + [".pdf"]) or newest_asked(name, types)
+
+    if found is not None:
+        return found
 
     return resolve_file(" ".join(kept) or name, types)
 
@@ -309,6 +316,7 @@ def edit_file(name, instruction, to=""):
     same = path.suffix.lower() if path.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif") else ".png"
     wanted = asked if asked in (".pdf", ".png", ".jpg") else same
     out = free_path(path.with_name(f"{path.stem} (edited){wanted}"))
+    outs = [out]
 
     if pdf is None and wanted != ".pdf":
         units[0]["image"].save(out, **({"quality": 95} if wanted in (".jpg", ".jpeg") else {}))
@@ -332,6 +340,7 @@ def edit_file(name, instruction, to=""):
 
         out = outs[0] if len(outs) == 1 else out.parent
 
+    record(outs)
     reply = f"Changed {path.name} and saved {out}:\n" + "\n".join(f"- {line}" for line in report) + "\nEverything else is unchanged."
 
     if problems:

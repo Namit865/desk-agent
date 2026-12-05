@@ -4,9 +4,32 @@ import platform
 import re
 import subprocess
 
+from tools import outputs
+
 MAX_RESULTS = 30
 MAX_DEPTH = 6
 SKIP_DIRS = {"Library","node_modules","__pycache__","venv","site-packages","Applications"}
+
+IMAGES = [".jpg", ".jpeg", ".png", ".heic", ".gif", ".webp", ".tiff", ".bmp"]
+AUDIO = [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus", ".flac"]
+VIDEOS = [".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]
+# a type the user says ("the pdf abc", "word file abc", "latest photo") limits the search to that type
+KIND_WORDS = {
+    "pdf": [".pdf"], "word": [".docx", ".doc"], "docx": [".docx"], "doc": [".doc"],
+    "excel": [".xlsx", ".xls", ".csv"], "xlsx": [".xlsx"], "csv": [".csv"],
+    "powerpoint": [".pptx", ".ppt"], "pptx": [".pptx"], "ppt": [".ppt"],
+    "pages": [".pages"], "keynote": [".key"],
+    "image": IMAGES, "photo": IMAGES, "picture": IMAGES, "pic": IMAGES,
+    "jpg": [".jpg", ".jpeg"], "jpeg": [".jpg", ".jpeg"], "png": [".png"], "heic": [".heic"],
+    "video": VIDEOS, "mp4": [".mp4"], "mov": [".mov"],
+    "audio": AUDIO, "song": AUDIO, "mp3": [".mp3"],
+    "zip": [".zip"], "txt": [".txt"],
+}
+# "my latest download", "the last pdf", "newest screenshot": no name, just the newest file
+NEWEST = {"latest", "last", "newest", "recent", "recently", "just", "new"}
+FOLDERS = {"download": "Downloads", "downloads": "Downloads", "downloaded": "Downloads", "desktop": "Desktop", "documents": "Documents"}
+SCREENSHOTS = {"screenshot", "screenshots", "ss"}
+NEWEST_FILLER = {"file", "files", "my", "the", "one", "i", "a", "in", "from", "on", "that", "this", "images", "photos", "pictures", "pics"}
 
 def known_places():
     home = Path.home()
@@ -230,15 +253,15 @@ def prefer_extension(paths,extensions):
 
     return [path for path in paths if best[path.with_suffix("")] == path]
 
-# the last file found, so "that file" or "it" in the next request means it
-last_file = None
+# "that file" or "it" as a file name: the last file a tool made, found or worked on
 THAT_FILE = {"it", "that", "this", "that file", "this file", "the file", "same file", "the same file", "that one",
              "this one", "previous file", "last file", "the previous file", "the last file"}
 
 def typed_path(name):
     # a path said or pasted: "/Users/namit/Downloads/windows\ data/x.numbers" (a Terminal copy,
     # spaces escaped), "~/Desktop/a.pdf", or "downloads/windows data/backpass/Rni/november_rni",
-    # where a known place starts it; None when the name is not a path
+    # where a known place or one of your folders starts it; None when the name is not a path
+    # ("invoice 12/03" is a name with a date in it)
     text = name.strip().strip("'\"")
     text = re.sub(r"\\([ ()'&\[\]])", r"\1", text)
 
@@ -253,7 +276,15 @@ def typed_path(name):
     first, *rest = Path(text).parts
     place = known_places().get(first.lower())
 
-    return place.joinpath(*rest) if place else Path.home() / text
+    if place:
+        return place.joinpath(*rest)
+
+    # "windows data/backpass/..." with the folder in your home, Downloads, Desktop or Documents
+    for base in (Path.home(), Path.home() / "Downloads", Path.home() / "Desktop", Path.home() / "Documents"):
+        if not follow(base / first)[1]:
+            return base / text
+
+    return None
 
 def follow(path):
     # the path walked one folder at a time, ignoring upper or lower case ("Rni" finds "RNI");
@@ -315,14 +346,91 @@ def resolve_path(path, extensions):
 
     return None, f"There is no file called '{wanted}' in {at}." + (f" There is: {', '.join(close)}." if close else "")
 
+def free_path(path):
+    # never overwrite: resume.docx -> resume (1).docx -> resume (2).docx
+    candidate = path
+    n = 1
+
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
+        n += 1
+
+    return candidate
+
+def given_path(name, extensions):
+    # a full path, as an earlier step of a chain passes it: (path, None), (None, why it does not
+    # fit), or None when the name is not a full path to a file
+    direct = Path(str(name).strip()).expanduser()
+
+    if not direct.is_absolute() or not direct.is_file():
+        return None
+
+    if direct.suffix.lower() in extensions:
+        return direct, None
+
+    return None, f"{direct.name} is not a {' / '.join(ext.lstrip('.') for ext in extensions[:6])} file"
+
+def screenshot_folder():
+    # macOS saves screenshots on the Desktop unless the user chose another folder
+    if platform.system() == "Darwin":
+        chosen = subprocess.run(["defaults", "read", "com.apple.screencapture", "location"], capture_output=True, text=True).stdout.strip()
+
+        if chosen and Path(chosen).expanduser().is_dir():
+            return Path(chosen).expanduser()
+
+    return Path.home() / ("Pictures/Screenshots" if platform.system() == "Windows" else "Desktop")
+
+def newest_file(said, extensions):
+    # (path, None) or (None, why not); said is the request's words in lower case
+    from tools.tidy import FOLDER_NAMES
+
+    screenshot = bool(set(said) & SCREENSHOTS)
+    named_folder = [FOLDERS[word] for word in said if word in FOLDERS]
+    folder = Path.home() / named_folder[0] if named_folder else (screenshot_folder() if screenshot else Path.home() / "Downloads")
+    types = ([ext for ext in extensions if ext in IMAGES] or extensions) if screenshot else extensions
+    places = [folder]
+
+    # tidying Downloads files new downloads into Bills, Tickets...: still downloads
+    if folder == Path.home() / "Downloads":
+        places += [folder / name for name in FOLDER_NAMES]
+
+    files = []
+
+    for place in places:
+        try:
+            files += [f for f in place.iterdir() if f.is_file() and f.suffix.lower() in types and not f.name.startswith(".")
+                      and (not screenshot or f.name.lower().startswith(("screenshot", "screen shot")))]
+        except OSError:
+            continue
+
+    if not files:
+        return None, f"There is no {'screenshot' if screenshot else 'file of that kind'} in {folder}."
+
+    return max(files, key=lambda f: f.stat().st_mtime), None
+
+def newest_asked(name, extensions):
+    # "latest download", "my newest screenshot", "the last pdf": (path, message) for the newest such
+    # file; None when the words also name a file ("latest report" may be a file called that)
+    said = [word.lower().strip(".,!?") for word in str(name).split()]
+
+    if not set(said) & (NEWEST | SCREENSHOTS):
+        return None
+
+    named = [word for word in said if word not in NEWEST | SCREENSHOTS | set(FOLDERS) | set(KIND_WORDS) | NEWEST_FILLER]
+
+    if named:
+        return None
+
+    kinds = [ext for word in said for ext in KIND_WORDS.get(word, [])]
+
+    return newest_file(said, [ext for ext in extensions if ext in kinds] or extensions)
+
 def resolve_file(name,extensions):
     # returns (path, None) when one file is clearly meant, else (None, message for the user)
-    global last_file
-
     path, message = find_file_path(name, extensions)
 
     if path is not None:
-        last_file = path
+        outputs.used(path)
 
     return path, message
 
@@ -330,8 +438,10 @@ def find_file_path(name,extensions):
     words = " ".join(name.lower().strip(".,!?").split())
 
     if words in THAT_FILE:
-        if last_file is not None and last_file.exists() and last_file.suffix.lower() in extensions:
-            return last_file, None
+        last = outputs.last_file()
+
+        if last is not None and last.suffix.lower() in extensions:
+            return last, None
 
         return None, "Which file do you mean? Say its name, or where it is (like: downloads/folder/name)."
 
@@ -344,6 +454,11 @@ def find_file_path(name,extensions):
 
     if direct.is_file() and direct.suffix.lower() in extensions:
         return direct, None
+
+    newest = newest_asked(name, extensions)
+
+    if newest is not None:
+        return newest
 
     # "abc.docx" means the Word file even when abc.pdf sits next to it
     if direct.suffix.lower() in extensions:
